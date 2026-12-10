@@ -19,18 +19,23 @@ release, against the same config and with the same compiler, because
   binutils 2.41 the WSL kernel is built with, in kernel.org's build for the
   host. A tree built on aarch64 has the same symbol CRCs as one built on
   x86_64 (checked for 6.18.58.1).
+- `packages.<system>.wsl-kernel-dev-arm64-<release>` and `kgcc-arm64`: the
+  same for the arm64 kernel that WSL runs on Windows on ARM, configured with
+  `conf/arm64/kernel-<release>.conf`. CI builds and caches them on
+  aarch64-linux only.
 - `legacyPackages.<system>.mkModules`: builds modules for one release, see
   below. `mkModulesAll name f` calls it for every release and joins the
   results into one module root.
 - `lib.releases`, `lib.latest` and `lib.kernelConfig <release>` (the path of
-  the captured config).
+  the captured config). `lib.arm64` and `legacyPackages.<system>.arm64` have
+  the same names for arm64.
 
 ## Checks
 
 - The tree's configure phase fails if `olddefconfig` with kgcc changes any
-  value of the captured config other than `PAHOLE_VERSION`, `CC_CAN_LINK` and
-  `DEBUG_INFO_COMPRESSED_ZSTD`, none of which reach a CRC. A changed value
-  means a toolchain mismatch.
+  value of the captured config other than `PAHOLE_VERSION`, `CC_CAN_LINK`,
+  `DEBUG_INFO_COMPRESSED_ZSTD` and `CC_HAS_MARCH_NATIVE`, none of which
+  reach a CRC. A changed value means a toolchain mismatch.
 - The install phase fails if `include/config/kernel.release` is not the
   release.
 - `mkModules` fails if `config` changes options outside `allowed`, because
@@ -70,7 +75,8 @@ provides build tools only, so it is pinned in `flake.lock` and consumers
 should not override it with `follows`: a nixpkgs update would rebuild every
 tree for nothing. Update it by hand when a tool needs it.
 
-CI builds every tree on pushes to `main` and pushes it with kgcc to
+CI builds every tree on pushes to `main`, the x86_64 ones on x86_64 runners
+and the arm64 ones on arm runners, and pushes them with kgcc to
 [weaselway.cachix.org](https://weaselway.cachix.org), so dxgdrm and weaselway
 download them instead of compiling.
 
@@ -83,10 +89,25 @@ download them instead of compiling.
 git add conf
 ```
 
-It writes the config to `conf/kernel-<release>.conf` and adds the source
-hash to `kernels` in [flake.nix](flake.nix). Run inside WSL on that kernel,
-it takes `/proc/config.gz`. Otherwise it takes the tag's
-`arch/x86/configs/config-wsl`, which can lack modules the shipped kernel has
-(6.18.58.1 lacks three crypto modules); compare it with `/proc/config.gz`
-once WSL runs that kernel. Order and `is not set` lines differ between the
-two, so the check compares set values only.
+It writes the configs to `conf/kernel-<release>.conf` and
+`conf/arm64/kernel-<release>.conf` and adds the source hash to `kernels` in
+[flake.nix](flake.nix). Run inside WSL on that kernel, it takes
+`/proc/config.gz` for that arch. Otherwise it takes the tag's
+`arch/x86/configs/config-wsl` and `arch/arm64/configs/config-wsl-arm64`,
+which can lack options the shipped kernel has (6.18.58.1 lacks three crypto
+modules, and on arm64 two errata). Order and `is not set` lines differ from
+`/proc/config.gz`, so the check compares set values only.
+
+Once a WSL release ships the kernel, replace the in-tree configs with the
+shipped ones. The kernel image in WSL's MSI embeds its config, so this needs
+no machine running it:
+
+```sh
+msiextract wsl.3.0.5.0.arm64.msi      # nix shell nixpkgs#msitools
+<tree>/scripts/extract-ikconfig PFiles64/WSL/tools/kernel \
+  > conf/arm64/kernel-6.18.58.1-microsoft-standard-WSL2.conf
+```
+
+`<tree>` is any kernel source tree, for example a built
+`wsl-kernel-dev-arm64-<release>`. The x64 MSI's kernel embeds its config as
+well, but the extraction is untested there.
