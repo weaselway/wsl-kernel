@@ -15,10 +15,10 @@ release, against the same config and with the same compiler, because
   tag of the release, configured with `conf/kernel-<release>.conf`, with
   `vmlinux` and `modules_prepare` built. Object files are dropped; `vmlinux`
   keeps `.BTF` for module BTF. About 6 minutes and 1.8 GB each.
-- `packages.x86_64-linux.kgcc`: the kernel.org crosstool gcc 13.2.0 and
-  binutils 2.41 the WSL kernel is built with. kernel.org ships only x86_64
-  host binaries; on other hosts a nixpkgs cross gcc is used, which compiles
-  but does not make loadable modules.
+- `packages.<system>.kgcc`: the kernel.org crosstool gcc 13.2.0 and
+  binutils 2.41 the WSL kernel is built with, in kernel.org's build for the
+  host. A tree built on aarch64 has the same symbol CRCs as one built on
+  x86_64 (checked for 6.18.58.1).
 - `legacyPackages.<system>.mkModules`: builds modules for one release, see
   below. `mkModulesAll name f` calls it for every release and joins the
   results into one module root.

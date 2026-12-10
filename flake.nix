@@ -36,31 +36,36 @@
       # makes a module loadable.
       kgccVersion = "13.2.0";
 
+      # kernel.org's builds of it, by the host they run on and the target.
+      kgccHashes = {
+        x86_64.x86_64-linux = "sha256-Lxl1SWoVIA8qrvTgmYxTC7y6bKI3KFvnbwMAh9pWP7Y=";
+        arm64.x86_64-linux = "sha256-1xefdl90GZvKurHNU7R2KFYNvte+I5sjFe+P6HMb7t0=";
+      };
+
       perSystem =
         pkgs:
         let
-          # kernel.org only ships the toolchain as x86_64 host binaries. On
-          # other hosts fall back to nixpkgs' cross gcc, which still makes a
-          # faithful compile check but not a loadable module.
-          haveKgcc = pkgs.stdenv.hostPlatform.isx86_64;
+          # kernel.org names the host arm64 where Nix says aarch64.
+          kgccHost = if pkgs.stdenv.hostPlatform.isx86_64 then "x86_64" else "arm64";
+          triple = "x86_64-linux";
 
           kgcc = pkgs.stdenv.mkDerivation {
             pname = "kgcc";
             version = kgccVersion;
 
             src = pkgs.fetchurl {
-              url = "https://mirrors.edge.kernel.org/pub/tools/crosstool/files/bin/x86_64/${kgccVersion}/x86_64-gcc-${kgccVersion}-nolibc-x86_64-linux.tar.xz";
-              hash = "sha256-Lxl1SWoVIA8qrvTgmYxTC7y6bKI3KFvnbwMAh9pWP7Y=";
+              url = "https://mirrors.edge.kernel.org/pub/tools/crosstool/files/bin/${kgccHost}/${kgccVersion}/${kgccHost}-gcc-${kgccVersion}-nolibc-${triple}.tar.xz";
+              hash = kgccHashes.${kgccHost}.${triple};
             };
 
-            # Drops the archive's gcc-<version>-nolibc/x86_64-linux/ prefix; gcc
+            # Drops the archive's gcc-<version>-nolibc/<triple>/ prefix; gcc
             # finds its libexec relative to argv[0].
             unpackPhase = ''
               mkdir -p $out
               tar -xJf $src -C $out --strip-components=2
             '';
 
-            # The binaries want /lib64/ld-linux-x86-64.so.2. Rather than
+            # The binaries want the FHS loader path. Rather than
             # patchelf them, each executable becomes a script running the
             # original through nixpkgs' loader: a patchelf'd non-PIE binary
             # gets a load segment below 0x400000, which qemu-user cannot map
@@ -69,7 +74,7 @@
             # cc1, as and friends pointing at the wrappers.
             installPhase =
               let
-                loader = "${pkgs.glibc}/lib/ld-linux-x86-64.so.2";
+                loader = pkgs.stdenv.cc.bintools.dynamicLinker;
                 libPath = lib.makeLibraryPath [
                   pkgs.glibc
                   pkgs.zstd
@@ -91,7 +96,7 @@
                 # gcc names itself after argv[0] in --version, which the kernel
                 # records as CONFIG_CC_VERSION_TEXT. The WSL kernel's says
                 # plain "gcc (GCC) 13.2.0".
-                ln -s x86_64-linux-gcc $out/bin/gcc
+                ln -s ${triple}-gcc $out/bin/gcc
                 runHook postInstall
               '';
 
@@ -102,9 +107,9 @@
 
             doInstallCheck = true;
             installCheckPhase = ''
-              $out/bin/x86_64-linux-gcc --version | head -n1 | grep -qx 'x86_64-linux-gcc (GCC) ${kgccVersion}'
+              $out/bin/${triple}-gcc --version | head -n1 | grep -qx '${triple}-gcc (GCC) ${kgccVersion}'
               echo 'int f(void) { return 0; }' > t.c
-              $out/bin/x86_64-linux-gcc -O2 -c t.c -o t.o
+              $out/bin/${triple}-gcc -O2 -c t.c -o t.o
             '';
           };
 
@@ -112,12 +117,10 @@
           # resolve_btfids, sign-file, pahole for BTF). The target compiler and
           # binutils come from kgcc, which ships binutils 2.41 -- the same
           # version the WSL kernel records in CONFIG_LD_VERSION.
-          cross = pkgs.pkgsCross.gnu64.stdenv.cc;
-          crossCompile = if haveKgcc then "${kgcc}/bin/x86_64-linux-" else cross.targetPrefix;
-          kcc = if haveKgcc then "${kgcc}/bin/gcc" else "${crossCompile}gcc";
+          crossCompile = "${kgcc}/bin/${triple}-";
+          kcc = "${kgcc}/bin/gcc";
 
           kbuildTools = with pkgs; [
-            cross
             bc
             bison
             flex
@@ -193,6 +196,8 @@
                 #     userspace test programs only.
                 #   - DEBUG_INFO_COMPRESSED_ZSTD, unavailable because kgcc's
                 #     -gz=zstd probe fails. Debug info compression only.
+                #   - CC_HAS_MARCH_NATIVE, lost when kgcc cross-compiles. It
+                #     only gates X86_NATIVE_CPU, which the WSL kernel leaves off.
                 # Anything else means the CRCs may not match either, so stop
                 # here rather than after the vmlinux build.
                 #
@@ -203,15 +208,13 @@
                   runHook preConfigure
                   cp ${config} .config
                   make $makeFlags olddefconfig
-                  ${lib.optionalString haveKgcc ''
-                    values() {
-                      grep '^CONFIG_' "$1" | grep -vE '^CONFIG_(PAHOLE_VERSION|CC_CAN_LINK|DEBUG_INFO_COMPRESSED_ZSTD)=' | sort
-                    }
-                    if ! diff -u <(values ${config}) <(values .config); then
-                      echo "the prepared .config differs from ${config}; modules would not load" >&2
-                      exit 1
-                    fi
-                  ''}
+                  values() {
+                    grep '^CONFIG_' "$1" | grep -vE '^CONFIG_(PAHOLE_VERSION|CC_CAN_LINK|DEBUG_INFO_COMPRESSED_ZSTD|CC_HAS_MARCH_NATIVE)=' | sort
+                  }
+                  if ! diff -u <(values ${config}) <(values .config); then
+                    echo "the prepared .config differs from ${config}; modules would not load" >&2
+                    exit 1
+                  fi
                   runHook postConfigure
                 '';
 
@@ -360,14 +363,17 @@
                   runHook preInstall
                   for ko in ${toString install}; do
                     ${crossCompile}objcopy --strip-debug $ko
-                    remove-references-to -t ${kernelDev} ${lib.optionalString haveKgcc "-t ${kgcc}"} $ko
+                    remove-references-to -t ${kernelDev} -t ${kgcc} $ko
                     install -Dm644 $ko $out/lib/modules/${release}/extra/$(basename $ko)
                   done
                   depmod -b $out ${release}
                   runHook postInstall
                 '';
 
-                disallowedReferences = args.disallowedReferences or ([ kernelDev ] ++ lib.optional haveKgcc kgcc);
+                disallowedReferences = args.disallowedReferences or [
+                  kernelDev
+                  kgcc
+                ];
 
                 dontFixup = true;
               }
@@ -389,8 +395,8 @@
             mkModulesAll
             kbuildTools
             kbuildEnv
+            kgcc
             ;
-          kgcc = if haveKgcc then kgcc else null;
         };
     in
     {
@@ -408,8 +414,8 @@
           s = perSystem pkgs;
         in
         lib.mapAttrs' (release: drv: lib.nameValuePair "wsl-kernel-dev-${release}" drv) s.kernelDevs
-        // lib.optionalAttrs (s.kgcc != null) { inherit (s) kgcc; }
         // {
+          inherit (s) kgcc;
           wsl-kernel-dev = s.kernelDevs.${latest};
           default = s.kernelDevs.${latest};
         }
