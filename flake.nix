@@ -26,10 +26,30 @@
         "6.18.64.1-microsoft-standard-WSL2" = "sha256-pOEcY1/P1MImuIOCZEvqTuxv7B9rAWdqEDNYeulfim0=";
       };
 
-      kernelConfig = release: ./conf + "/kernel-${release}.conf";
+      # The architectures WSL ships kernels for: the kernel's ARCH, kernel.org's
+      # target triple, a suffix for package names and where the configs are.
+      # A release is built for a target when it has a config there.
+      targets = {
+        x86_64 = {
+          arch = "x86_64";
+          triple = "x86_64-linux";
+          suffix = "";
+          kernelConfig = release: ./conf + "/kernel-${release}.conf";
+        };
+        arm64 = {
+          arch = "arm64";
+          triple = "aarch64-linux";
+          suffix = "-arm64";
+          kernelConfig = release: ./conf/arm64 + "/kernel-${release}.conf";
+        };
+      };
+
+      releasesOf =
+        target:
+        lib.filter (release: builtins.pathExists (target.kernelConfig release)) (lib.attrNames kernels);
 
       # The newest release, for dev shells and the unqualified names.
-      latest = lib.last (lib.sort (a: b: lib.versionOlder a b) (lib.attrNames kernels));
+      latestOf = target: lib.last (lib.sort lib.versionOlder (releasesOf target));
 
       # The compiler the shipped WSL kernels are built with: a vanilla gcc
       # 13.2.0 from kernel.org. MODVERSIONS CRCs depend on it, so this is what
@@ -39,18 +59,21 @@
       # kernel.org's builds of it, by the host they run on and the target.
       kgccHashes = {
         x86_64.x86_64-linux = "sha256-Lxl1SWoVIA8qrvTgmYxTC7y6bKI3KFvnbwMAh9pWP7Y=";
+        x86_64.aarch64-linux = "sha256-bv16xsQMnMLtyHHsme8ndGy/ZYJlozNORI1jrHEXQMQ=";
         arm64.x86_64-linux = "sha256-1xefdl90GZvKurHNU7R2KFYNvte+I5sjFe+P6HMb7t0=";
+        arm64.aarch64-linux = "sha256-05nG92KqpdxSai4C5IxwfvM/W9b04pzA4VpcZS14kAg=";
       };
 
       perSystem =
-        pkgs:
+        pkgs: target:
         let
           # kernel.org names the host arm64 where Nix says aarch64.
           kgccHost = if pkgs.stdenv.hostPlatform.isx86_64 then "x86_64" else "arm64";
-          triple = "x86_64-linux";
+          inherit (target) triple;
+          releases = releasesOf target;
 
           kgcc = pkgs.stdenv.mkDerivation {
-            pname = "kgcc";
+            pname = "kgcc${target.suffix}";
             version = kgccVersion;
 
             src = pkgs.fetchurl {
@@ -140,14 +163,14 @@
           # Kbuild reads ARCH and CROSS_COMPILE from the environment; dxgdrm's
           # Makefile takes KGCC and passes it as CC.
           kbuildEnv = {
-            ARCH = "x86_64";
+            ARCH = target.arch;
             CROSS_COMPILE = crossCompile;
             KGCC = kcc;
           };
 
           # LOCALVERSION= keeps setlocalversion from appending "+".
           makeFlags = [
-            "ARCH=x86_64"
+            "ARCH=${target.arch}"
             "CROSS_COMPILE=${crossCompile}"
             "CC=${kcc}"
             "LOCALVERSION="
@@ -160,12 +183,12 @@
             release: hash:
             let
               version = builtins.head (lib.splitString "-" release);
-              config = kernelConfig release;
+              config = target.kernelConfig release;
             in
             pkgs.stdenv.mkDerivation (
               kbuildEnv
               // {
-                pname = "wsl-kernel-dev";
+                pname = "wsl-kernel-dev${target.suffix}";
                 inherit version makeFlags;
 
                 src = pkgs.fetchFromGitHub {
@@ -257,7 +280,7 @@
               }
             );
 
-          kernelDevs = lib.mapAttrs mkKernelDev kernels;
+          kernelDevs = lib.mapAttrs mkKernelDev (lib.getAttrs releases kernels);
 
           # Builds modules for one release in a writable copy of its prepared
           # tree. vmlinux is not rebuilt: the modules are loaded into the
@@ -370,10 +393,11 @@
                   runHook postInstall
                 '';
 
-                disallowedReferences = args.disallowedReferences or [
-                  kernelDev
-                  kgcc
-                ];
+                disallowedReferences =
+                  args.disallowedReferences or [
+                    kernelDev
+                    kgcc
+                  ];
 
                 dontFixup = true;
               }
@@ -385,7 +409,7 @@
             name: f:
             pkgs.symlinkJoin {
               inherit name;
-              paths = map (release: mkModules (f release)) (lib.attrNames kernels);
+              paths = map (release: mkModules (f release)) releases;
             };
         in
         {
@@ -401,23 +425,43 @@
     in
     {
       lib = {
-        releases = lib.attrNames kernels;
-        inherit latest kernelConfig;
+        releases = releasesOf targets.x86_64;
+        latest = latestOf targets.x86_64;
+        inherit (targets.x86_64) kernelConfig;
+        arm64 = {
+          releases = releasesOf targets.arm64;
+          latest = latestOf targets.arm64;
+          inherit (targets.arm64) kernelConfig;
+        };
       };
 
-      # Functions and the kbuild environment, per build system.
-      legacyPackages = forAllSystems perSystem;
+      # Functions and the kbuild environment, per build system, for x86_64
+      # kernels and under `arm64` for arm64 kernels.
+      legacyPackages = forAllSystems (
+        pkgs: perSystem pkgs targets.x86_64 // { arm64 = perSystem pkgs targets.arm64; }
+      );
 
+      # wsl-kernel-dev-<release> and kgcc for x86_64 kernels,
+      # wsl-kernel-dev-arm64-<release> and kgcc-arm64 for arm64 kernels.
       packages = forAllSystems (
         pkgs:
         let
-          s = perSystem pkgs;
+          forTarget =
+            target:
+            let
+              s = perSystem pkgs target;
+              name = "wsl-kernel-dev${target.suffix}";
+            in
+            lib.mapAttrs' (release: drv: lib.nameValuePair "${name}-${release}" drv) s.kernelDevs
+            // {
+              "kgcc${target.suffix}" = s.kgcc;
+              ${name} = s.kernelDevs.${latestOf target};
+            };
         in
-        lib.mapAttrs' (release: drv: lib.nameValuePair "wsl-kernel-dev-${release}" drv) s.kernelDevs
+        forTarget targets.x86_64
+        // forTarget targets.arm64
         // {
-          inherit (s) kgcc;
-          wsl-kernel-dev = s.kernelDevs.${latest};
-          default = s.kernelDevs.${latest};
+          default = (perSystem pkgs targets.x86_64).kernelDevs.${latestOf targets.x86_64};
         }
       );
     };
