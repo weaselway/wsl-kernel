@@ -47,14 +47,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # The tree is about 2 GB, its build several times that.
-      - name: Free disk space
-        run: |
-          df -h /
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
-              /usr/local/.ghcup /opt/hostedtoolcache /usr/local/share/boost
-          df -h /
-
       - uses: cachix/install-nix-action@v31.11.1
         with:
           extra_nix_config: |
