@@ -24,6 +24,7 @@
         "6.18.54.1-microsoft-standard-WSL2" = "sha256-iN6eWKJV20yGn2TPtLFxA4mI52G0dcO2zEOMJV1lfcs=";
         "6.18.58.1-microsoft-standard-WSL2" = "sha256-PWAyLZoaCXW7fjiLnAi4nTsHljt3EMPPxZrg89qTXpk=";
         "6.18.64.1-microsoft-standard-WSL2" = "sha256-pOEcY1/P1MImuIOCZEvqTuxv7B9rAWdqEDNYeulfim0=";
+        "6.18.64.2-microsoft-standard-WSL2" = "sha256-gA9SDDMl1DiVseW1kQVEkHh9bslwHBtqmxyHvefaEbQ=";
       };
 
       # The architectures WSL ships kernels for: the kernel's ARCH, kernel.org's
