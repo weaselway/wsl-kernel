@@ -58,7 +58,9 @@ jobs:
         with:
           name: weaselway
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-          pushFilter: '-debug$'
+          # Skip debuginfo and downloads (the kernel source tarballs, the
+          # cross compiler) to keep the 5 GB cache for built paths.
+          pushFilter: '(-debug|-source|\.tar\.(xz|gz|zst)|\.zip)$'
 
       - name: Build ${{ matrix.package }}
         env:
