@@ -11,17 +11,20 @@ release, against the same config and with the same compiler, because
 
 ## Kernel releases
 
-The flake has a tree for each of these releases, on x86_64 and arm64. Each
-release ends in `-microsoft-standard-WSL2`; `uname -r` in any WSL distro
-shows the one you run.
+The flake has a tree for the kernel of every full WSL release from 3.0.1
+on, and for the kernel of the newest WSL release if that is a pre-release.
+Each tree exists for x86_64 and arm64. The release names end in
+`-microsoft-standard-WSL2`; `uname -r` in any WSL distro shows the one you
+run.
 
+<!-- kernels:start -->
 | Kernel | Shipped with |
 |---|---|
 | `6.18.40.1` | WSL 3.0.1 |
 | `6.18.54.1` | WSL 3.0.3 |
 | `6.18.58.1` | WSL 3.0.5 |
 | `6.18.64.2` | WSL 3.1.0 (pre-release) |
-| `6.18.68.2` | no WSL release yet |
+<!-- kernels:end -->
 
 WSL 2.7's `6.18.33.2` is missing on purpose: it lacks DRM helpers that
 dxgdrm needs (dxgdrm ADR 0006).
@@ -97,36 +100,23 @@ and the arm64 ones on arm runners, and pushes them with kgcc to
 [weaselway.cachix.org](https://weaselway.cachix.org), so dxgdrm and weaselway
 download them instead of compiling.
 
-## Adding a kernel release
+## Updating the kernel list
 
 ```sh
-./add-kernel.sh                 # the newest linux-msft-wsl-* tag
-./add-kernel.sh 6.18.54.1
-./add-kernel.sh "$(uname -r)"   # the kernel this WSL runs
-git add conf
+nix shell nixpkgs#msitools -c ./update-kernels.py
 ```
 
-It writes the configs to `conf/kernel-<release>.conf` and
-`conf/arm64/kernel-<release>.conf` and adds the source hash to `kernels` in
-[flake.nix](flake.nix). Add the release to the table in
-[Kernel releases](#kernel-releases) yourself. Run inside WSL on that kernel, it takes
-`/proc/config.gz` for that arch. Otherwise it takes the tag's
-`arch/x86/configs/config-wsl` and `arch/arm64/configs/config-wsl-arm64`,
-which can lack options the shipped kernel has (6.18.58.1 lacks three crypto
-modules, and on arm64 two errata; 6.18.68.2 lacks `PERF_GUEST_MEDIATED_PMU`,
-which `KVM_X86` selects). Order and `is not set` lines differ from
+[update-kernels.py](update-kernels.py) reads the WSL releases on GitHub and
+the kernel each ships (`Microsoft.WSL.Kernel` in `packages.config`). It
+brings [kernels.json](kernels.json), the configs in `conf/` and the table
+above in line with the rule in [Kernel releases](#kernel-releases), and
+prints what it changed. A daily workflow runs it and opens a pull request
+when the list changes.
+
+For a new kernel it takes both configs from the kernel images in the
+release's MSIs, which embed them (`CONFIG_IKCONFIG`), and prefetches the
+source hash. The in-tree `config-wsl` files of Microsoft's tags are not
+used: they can lack options the shipped kernel has (6.18.58.1 lacks three
+crypto modules, and 6.18.68.2 options that `olddefconfig` sets). Order and
+`is not set` lines in the extracted configs can still differ from
 `/proc/config.gz`, so the check compares set values only.
-
-Once a WSL release ships the kernel, name it in the table and replace the
-in-tree configs with the shipped ones. The kernel image in WSL's MSI embeds its config, so this needs
-no machine running it:
-
-```sh
-msiextract wsl.3.0.5.0.arm64.msi      # nix shell nixpkgs#msitools
-<tree>/scripts/extract-ikconfig PFiles64/WSL/tools/kernel \
-  > conf/arm64/kernel-6.18.58.1-microsoft-standard-WSL2.conf
-```
-
-`<tree>` is any kernel source tree, for example a built
-`wsl-kernel-dev-arm64-<release>`. The x64 MSI's kernel embeds its config as
-well, but the extraction is untested there.

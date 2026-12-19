@@ -16,16 +16,10 @@
       forAllSystems =
         f: lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (system: f nixpkgs.legacyPackages.${system});
 
-      # Every supported WSL kernel release. Each needs its captured config in
-      # ./conf/kernel-<release>.conf and the hash of the matching
-      # microsoft/WSL2-Linux-Kernel tag; add-kernel.sh adds both.
-      kernels = {
-        "6.18.40.1-microsoft-standard-WSL2" = "sha256-YMqq3RzXNPibwzckYboDChp2IrUQYauX7Zc0nE+CgMY=";
-        "6.18.54.1-microsoft-standard-WSL2" = "sha256-iN6eWKJV20yGn2TPtLFxA4mI52G0dcO2zEOMJV1lfcs=";
-        "6.18.58.1-microsoft-standard-WSL2" = "sha256-PWAyLZoaCXW7fjiLnAi4nTsHljt3EMPPxZrg89qTXpk=";
-        "6.18.64.2-microsoft-standard-WSL2" = "sha256-gA9SDDMl1DiVseW1kQVEkHh9bslwHBtqmxyHvefaEbQ=";
-        "6.18.68.2-microsoft-standard-WSL2" = "sha256-X0wq1HcR2PVqYerZ/+oJ7brwQ4cFmRtr+re016sKh2A=";
-      };
+      # Every supported WSL kernel release -> the hash of its
+      # microsoft/WSL2-Linux-Kernel tag. Each has its shipped config in
+      # ./conf/kernel-<release>.conf. update-kernels.py maintains both.
+      kernels = lib.mapAttrs (_: k: k.hash) (lib.importJSON ./kernels.json);
 
       # The architectures WSL ships kernels for: the kernel's ARCH, kernel.org's
       # target triple, a suffix for package names and where the configs are.
@@ -225,9 +219,8 @@
                 # Anything else means the CRCs may not match either, so stop
                 # here rather than after the vmlinux build.
                 #
-                # Only set values are compared, sorted: a config taken from the
-                # tree (add-kernel.sh) is not olddefconfig'd, so its order and
-                # "is not set" lines differ from /proc/config.gz, its values not.
+                # Only set values are compared, sorted, so the order and the
+                # "is not set" lines of the captured config do not matter.
                 configurePhase = ''
                   runHook preConfigure
                   cp ${config} .config
