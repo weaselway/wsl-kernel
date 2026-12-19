@@ -9,6 +9,23 @@ WSL runs Microsoft's kernel, and it cannot be swapped without `kernel=` in
 release, against the same config and with the same compiler, because
 `CONFIG_MODVERSIONS=y` checks symbol CRCs.
 
+## Kernel releases
+
+The flake has a tree for each of these releases, on x86_64 and arm64. Each
+release ends in `-microsoft-standard-WSL2`; `uname -r` in any WSL distro
+shows the one you run.
+
+| Kernel | Shipped with |
+|---|---|
+| `6.18.40.1` | WSL 3.0.1 |
+| `6.18.54.1` | WSL 3.0.3 |
+| `6.18.58.1` | WSL 3.0.5 |
+| `6.18.64.2` | WSL 3.1.0 (pre-release) |
+| `6.18.68.2` | no WSL release yet |
+
+WSL 2.7's `6.18.33.2` is missing on purpose: it lacks DRM helpers that
+dxgdrm needs (dxgdrm ADR 0006).
+
 ## What the flake provides
 
 - `packages.<system>.wsl-kernel-dev-<release>`: the `microsoft/WSL2-Linux-Kernel`
@@ -91,15 +108,17 @@ git add conf
 
 It writes the configs to `conf/kernel-<release>.conf` and
 `conf/arm64/kernel-<release>.conf` and adds the source hash to `kernels` in
-[flake.nix](flake.nix). Run inside WSL on that kernel, it takes
+[flake.nix](flake.nix). Add the release to the table in
+[Kernel releases](#kernel-releases) yourself. Run inside WSL on that kernel, it takes
 `/proc/config.gz` for that arch. Otherwise it takes the tag's
 `arch/x86/configs/config-wsl` and `arch/arm64/configs/config-wsl-arm64`,
 which can lack options the shipped kernel has (6.18.58.1 lacks three crypto
-modules, and on arm64 two errata). Order and `is not set` lines differ from
+modules, and on arm64 two errata; 6.18.68.2 lacks `PERF_GUEST_MEDIATED_PMU`,
+which `KVM_X86` selects). Order and `is not set` lines differ from
 `/proc/config.gz`, so the check compares set values only.
 
-Once a WSL release ships the kernel, replace the in-tree configs with the
-shipped ones. The kernel image in WSL's MSI embeds its config, so this needs
+Once a WSL release ships the kernel, name it in the table and replace the
+in-tree configs with the shipped ones. The kernel image in WSL's MSI embeds its config, so this needs
 no machine running it:
 
 ```sh
