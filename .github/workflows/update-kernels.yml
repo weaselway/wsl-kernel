@@ -1,0 +1,74 @@
+# Each day, brings the kernel list in line with the WSL releases using
+# update-kernels.py (README.md, "Updating the kernel list"). Changes go to one
+# pull request from the branch kernels/update into main, which this workflow
+# then builds.
+name: Update kernels
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: update-kernels
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  BRANCH: kernels/update
+
+jobs:
+  update:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: cachix/install-nix-action@v31.11.1
+
+      - name: Update the kernel list
+        run: |
+          python3 update-kernels.py --test
+          nix shell nixpkgs#msitools -c ./update-kernels.py | tee "${RUNNER_TEMP}/changes.txt"
+
+      # A push with GITHUB_TOKEN starts no workflow, a dispatch does.
+      - name: Open or update the pull request
+        run: |
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "The kernel list is current"
+            exit 0
+          fi
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "${BRANCH}"
+          git add -A
+          git commit -q -F - <<EOF
+          Update the kernel list to the WSL releases
+
+          $(cat "${RUNNER_TEMP}/changes.txt")
+          EOF
+          if git fetch -q origin "${BRANCH}" 2>/dev/null && git diff --quiet FETCH_HEAD HEAD; then
+            echo "${BRANCH} has these changes already"
+            exit 0
+          fi
+          git push --force origin "HEAD:${BRANCH}"
+          # shellcheck disable=SC2016 # the backticks are Markdown
+          {
+            echo '`update-kernels.py` changed the kernel list:'
+            echo
+            sed 's/^/- /' "${RUNNER_TEMP}/changes.txt"
+            echo
+            echo 'The workflow starts the tree builds on this branch.'
+          } > "${RUNNER_TEMP}/pr.md"
+          number=$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[].number')
+          if [ -n "${number}" ]; then
+            gh pr edit "${number}" --body-file "${RUNNER_TEMP}/pr.md"
+          else
+            gh pr create --base main --head "${BRANCH}" --title "Update the kernel list to the WSL releases" \
+              --body-file "${RUNNER_TEMP}/pr.md"
+          fi
+          gh workflow run build.yml --ref "${BRANCH}"
