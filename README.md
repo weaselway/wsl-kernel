@@ -33,8 +33,11 @@ dxgdrm needs (dxgdrm ADR 0006).
 
 - `packages.<system>.wsl-kernel-dev-<release>`: the `microsoft/WSL2-Linux-Kernel`
   tag of the release, configured with `conf/kernel-<release>.conf`, with
-  `vmlinux` and `modules_prepare` built. Object files are dropped; `vmlinux`
-  keeps `.BTF` for module BTF. About 6 minutes and 1.8 GB each.
+  `vmlinux` and `modules_prepare` built. The tree keeps `vmlinux.symvers`,
+  headers, build files, tools and the sources in `moduleSources` in
+  `flake.nix`; `vmlinux`, object files and all other sources are dropped.
+  About 6 minutes to build; 121 MB each (130 MB for arm64), about 30 MB
+  compressed.
 - `packages.<system>.kgcc`: the kernel.org crosstool gcc 13.2.0 and
   binutils 2.41 the WSL kernel is built with, in kernel.org's build for the
   host. A tree built on aarch64 has the same symbol CRCs as one built on
@@ -82,11 +85,15 @@ wsl-kernel.legacyPackages.x86_64-linux.mkModules {
   `modprobe -d $out <module>` loads a module and its dependencies from there.
   Debug info is stripped and paths into the tree are blanked, so the output
   does not reference the tree or kgcc.
-- Targets build against `vmlinux.symvers`, since `vmlinux.o` is gone. Targets
+- A target builds only if its sources are in `moduleSources`. To build
+  another module, add its sources there; that changes every tree.
+- Targets build against `vmlinux.symvers`, since `vmlinux` is gone. Targets
   that are only needed for their symbols (stock modules the new ones import
   from) can be built and left out of `install`. The external module links
-  against vmlinux and every in-tree module built before it, also from a
-  `preBuild`.
+  against `vmlinux.symvers` and every in-tree module built before it, also
+  from a `preBuild`.
+- Modules get no BTF (type information for BPF): BTF built against this
+  tree would refer to the type IDs of a rebuilt `vmlinux`, not WSL's.
 
 ## Pinned nixpkgs
 

@@ -171,9 +171,35 @@
             "LOCALVERSION="
           ];
 
+          # The sources of the in-tree modules that consumers build: dxgdrm's
+          # DRM modules and evdev (dxgdrm's flake.nix and build-drm-modules.sh),
+          # the dxgkrnl headers dxgdrm includes, and weaselway's Bluetooth
+          # modules (nix/bluetooth-modules.nix). The prepared trees keep only
+          # these sources besides headers, build files and tools. A consumer
+          # that builds another module adds its sources here. Shell globs,
+          # relative to the tree.
+          moduleSources = [
+            "drivers/gpu/drm/*.[ch]"
+            "drivers/gpu/drm/display"
+            "drivers/gpu/drm/clients"
+            "drivers/gpu/drm/bridge/panel.c"
+            "drivers/hv/dxgkrnl/*.h"
+            "drivers/video/hdmi.c"
+            "drivers/input/evdev.c"
+            "drivers/input/*.h"
+            "drivers/hid/*.[ch]"
+            "drivers/usb/core"
+            "drivers/usb/common"
+            "drivers/bluetooth"
+            "net/bluetooth"
+            "net/rfkill"
+            "crypto"
+          ];
+
           # The WSL kernel tree prepared as far as a module build needs it.
           # vmlinux is built (not just modules_prepare) for the MODVERSIONS
-          # CRCs, and kept so modules get BTF.
+          # CRCs in vmlinux.symvers, then dropped with all sources outside
+          # moduleSources.
           mkKernelDev =
             release: hash:
             let
@@ -253,6 +279,22 @@
                     exit 1
                   fi
 
+                  # Every prepare regenerates bounds.h, timeconst.h,
+                  # asm-offsets.h and rq-offsets.h, so their sources and the
+                  # headers those include stay. The .cmd files list them and are
+                  # deleted next. On arm64, prepare also rebuilds the vdso from
+                  # lib/vdso.
+                  srcarch=''${ARCH/x86_64/x86}
+                  {
+                    echo kernel/time/timeconst.bc
+                    find lib/vdso -name '*.[chS]'
+                    for f in kernel/.bounds.s.cmd kernel/sched/.rq-offsets.s.cmd "arch/$srcarch/kernel/.asm-offsets.s.cmd"; do
+                      tr -s ' \t\\' '\n' < "$f"
+                    done | grep -v '^[-/$]' | sort -u | while read -r t; do
+                      if [ -f "$t" ]; then realpath -s --relative-to=. "$t"; fi
+                    done
+                  } > ../keep-prepare
+
                   # Object files are only needed to link vmlinux; drop them to
                   # keep the store path small. scripts/ and tools/ keep theirs.
                   find . -path ./scripts -prune -o -path ./tools -prune -o \
@@ -260,12 +302,31 @@
                     | xargs -0 rm -f
                   rm -rf .git .tmp_vmlinux* vmlinux.unstripped
 
-                  # Module BTF is generated against vmlinux's .BTF section, which
-                  # --strip-debug leaves alone; the DWARF is most of its size.
-                  ${crossCompile}objcopy --strip-debug vmlinux
-
+                  # Copied: the top-level files without vmlinux and System.map;
+                  # include/, scripts/ (and the SELinux headers scripts/selinux
+                  # builds from) and the arch; tools/ without perf and
+                  # selftests (prepare rebuilds objtool and resolve_btfids if
+                  # their sources look changed); every Kconfig (olddefconfig
+                  # reads them all) and Makefile; the prepare sources; and
+                  # moduleSources. Without vmlinux, kbuild builds modules without
+                  # BTF, which would refer to this vmlinux's type IDs instead of
+                  # WSL's anyway.
+                  {
+                    cat ../keep-prepare
+                    find . -maxdepth 1 \( -type f -o -type l \) ! -name vmlinux ! -name System.map
+                    find include scripts security/selinux/include "arch/$srcarch" \( -type f -o -type l \)
+                    find tools \( -path tools/perf -o -path tools/testing \) -prune -o \( -type f -o -type l \) -print
+                    find . \( -name 'Kconfig*' -o -name 'Makefile*' -o -name 'Kbuild*' \) \( -type f -o -type l \)
+                    find ${lib.concatStringsSep " " moduleSources} \( -type f -o -type l \)
+                  } | sed 's|^\./||' | sort -u > ../keep
                   mkdir -p $out
-                  cp -a . $out/
+                  tar -cf - --no-recursion -T ../keep | tar -xf - -C $out
+
+                  # Consumers run prepare again; check that the tree has all it
+                  # needs, in a copy like mkModules uses.
+                  cp -a $out ../check
+                  chmod -R u+w ../check
+                  make -C ../check $makeFlags KBUILD_BUILTIN= -j$NIX_BUILD_CORES modules_prepare
 
                   runHook postInstall
                 '';
@@ -320,7 +381,10 @@
               // {
                 version = args.version or release;
                 src = kernelDev;
-                inherit patches makeFlags;
+                inherit patches;
+                # In-tree .ko targets would depend on vmlinux for module BTF,
+                # and the prepared tree has none.
+                makeFlags = makeFlags ++ [ "KBUILD_BUILTIN=" ];
 
                 nativeBuildInputs = kbuildTools ++ [ pkgs.removeReferencesTo ] ++ (args.nativeBuildInputs or [ ]);
 
